@@ -572,6 +572,47 @@ void createBarrier(ConversionPatternRewriter &rewriter, Location loc,
   }
 }
 
+// Pre-Volta (compute capability < 70) has no PTX memory consistency model.
+// The atomic operations themselves exist, but the memory order qualifiers
+// (.acquire, .release, .acq_rel, .relaxed) and fence.* are sm_70 syntax and
+// ptxas rejects them below that. Emit the bare atomic and bracket it with
+// legacy membar instructions where the operation asked for ordering. membar
+// is the pre-Volta fence: it conservatively orders the issuing thread's
+// memory accesses at the requested level.
+static bool useLegacyMemoryOrdering(Operation *moduleOp) {
+  return getNVIDIAComputeCapability(moduleOp) < 70;
+}
+
+static StringRef membarLevel(triton::MemSyncScope scope) {
+  switch (scope) {
+  case triton::MemSyncScope::CTA:
+    return "cta";
+  case triton::MemSyncScope::SYSTEM:
+    return "sys";
+  case triton::MemSyncScope::GPU:
+    break;
+  }
+  return "gl";
+}
+
+static void emitMembar(PTXBuilder &builder, StringRef level) {
+  builder.create("membar")->o(level.str())();
+}
+
+static void emitPreAtomicMembar(PTXBuilder &builder, triton::MemSemantic sem,
+                                triton::MemSyncScope scope) {
+  if (sem == triton::MemSemantic::RELEASE ||
+      sem == triton::MemSemantic::ACQUIRE_RELEASE)
+    emitMembar(builder, membarLevel(scope));
+}
+
+static void emitPostAtomicMembar(PTXBuilder &builder, triton::MemSemantic sem,
+                                 triton::MemSyncScope scope) {
+  if (sem == triton::MemSemantic::ACQUIRE ||
+      sem == triton::MemSemantic::ACQUIRE_RELEASE)
+    emitMembar(builder, membarLevel(scope));
+}
+
 struct AtomicCASOpConversion
     : public ConvertOpToLLVMPattern<triton::AtomicCASOp>,
       public LoadStoreConversionBase {
@@ -592,6 +633,7 @@ struct AtomicCASOpConversion
     auto moduleOp = op->getParentOfType<ModuleOp>();
     assert(moduleOp && "Parent ModuleOp not found for AtomicCASOp");
     int numCTAs = triton::gpu::TritonGPUDialect::getNumCTAs(moduleOp);
+    const bool legacyMemOrdering = useLegacyMemoryOrdering(moduleOp);
 
     Value llPtr = adaptor.getPtr();
     Value llCmp = adaptor.getCmp();
@@ -639,8 +681,12 @@ struct AtomicCASOpConversion
       llvm::raw_string_ostream os(semStr);
       os << op.getSem();
       auto scope = stringifyMemSyncScope(op.getScope()).str();
-      atom.global().o(semStr).o(scope).o("cas").o(sTy);
+      atom.global().o(semStr, !legacyMemOrdering).o(scope).o("cas").o(sTy);
+      if (legacyMemOrdering)
+        emitPreAtomicMembar(ptxBuilderAtomicCAS, op.getSem(), op.getScope());
       atom(dstOpr, ptrOpr, cmpOpr, valOpr).maybePredicate(threadPred);
+      if (legacyMemOrdering)
+        emitPostAtomicMembar(ptxBuilderAtomicCAS, op.getSem(), op.getScope());
 
       if (tensorTy) {
         auto retType = valueElemTy;
@@ -752,6 +798,7 @@ public:
     auto moduleOp = op->getParentOfType<ModuleOp>();
     assert(moduleOp && "Parent ModuleOp not found for AtomicRMWOp");
     int numCTAs = triton::gpu::TritonGPUDialect::getNumCTAs(moduleOp);
+    const bool legacyMemOrdering = useLegacyMemoryOrdering(moduleOp);
 
     auto atomicRmwAttr = op.getAtomicRmwOp();
 
@@ -822,7 +869,9 @@ public:
             {triton::MemSyncScope::GPU, triton::nvgpu::MemSyncScope::GPU},
             {triton::MemSyncScope::SYSTEM,
              triton::nvgpu::MemSyncScope::SYSTEM}};
-    const bool doPTXLDPromotion = isPromotableToNVPTXLD(op) && vec == 1 &&
+    // The ld.acquire/ld.relaxed form carries the same sm_70+ qualifier.
+    const bool doPTXLDPromotion = !legacyMemOrdering &&
+                                  isPromotableToNVPTXLD(op) && vec == 1 &&
                                   packed == 1 && ScopeMap.count(op.getScope());
 
     for (size_t i = 0; i < elemsPerThread; i += vec * packed) {
@@ -1043,9 +1092,13 @@ public:
       std::string semStr;
       llvm::raw_string_ostream os(semStr);
       os << op.getSem();
-      atom.o(semStr).o(rmwOp).v(vec).o(sTy);
+      atom.o(semStr, !legacyMemOrdering).o(rmwOp).v(vec).o(sTy);
+      if (legacyMemOrdering)
+        emitPreAtomicMembar(ptxBuilderAtomicRMW, op.getSem(), op.getScope());
+      atom(dstOpr, ptrOpr, valOpr).maybePredicate(pred);
+      if (legacyMemOrdering)
+        emitPostAtomicMembar(ptxBuilderAtomicRMW, op.getSem(), op.getScope());
       if (tensorTy) {
-        atom(dstOpr, ptrOpr, valOpr).maybePredicate(pred);
         Type retType;
         if (vec > 1) {
           SmallVector<Type> retTys(vec, valueElemTy);
@@ -1072,7 +1125,6 @@ public:
         }
       } else {
         auto ASMReturnTy = void_ty(ctx);
-        atom(dstOpr, ptrOpr, valOpr).maybePredicate(pred);
         auto old = ptxBuilderAtomicRMW.launch(rewriter, loc, valueElemTy);
         if (op.getResult().use_empty()) {
           rewriter.eraseOp(op);
