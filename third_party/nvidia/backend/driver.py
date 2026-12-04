@@ -11,7 +11,24 @@ from triton.backends.compiler import GPUTarget
 from triton.backends.driver import GPUDriver
 
 dirname = os.path.dirname(os.path.realpath(__file__))
-include_dirs = [os.path.join(dirname, "include")]
+
+
+def _cuda_include_dirs():
+    # The bundled CUDA headers when the package ships them; otherwise the system CUDA toolkit's
+    # (a build that leaves NVIDIA's headers out of the package for licensing reasons).
+    bundled = os.path.join(dirname, "include")
+    if os.path.exists(os.path.join(bundled, "cuda.h")):
+        return [bundled]
+    candidates = [os.environ.get("TRITON_CUDA_INCLUDE_DIR")]
+    candidates += [os.path.join(os.environ[v], "include") for v in ("CUDA_HOME", "CUDA_PATH") if os.environ.get(v)]
+    candidates += ["/usr/local/cuda/include", "/usr/include"]
+    for d in candidates:
+        if d and os.path.exists(os.path.join(d, "cuda.h")):
+            return [d]
+    return [bundled]
+
+
+include_dirs = _cuda_include_dirs()
 libdevice_dir = os.path.join(dirname, "lib")
 libraries = ['libcuda.so.1']
 PyCUtensorMap = None

@@ -209,6 +209,14 @@ class env_nvidia_tool(env_base[str, NvidiaTool]):
             paths = [path, self.default_path]
         else:
             paths = [self.default_path]
+        # When the package does not ship NVIDIA's tools (a build that leaves them out for licensing
+        # reasons), use the system CUDA toolkit's.
+        if not os.path.exists(self.default_path):
+            import shutil
+            system = [shutil.which(self.binary)]
+            system += [os.path.join(os.environ[v], "bin", self.binary) for v in ("CUDA_HOME", "CUDA_PATH") if os.environ.get(v)]
+            system.append(os.path.join("/usr/local/cuda/bin", self.binary))
+            paths += [p for p in system if p]
 
         for path in paths:
             if tool := NvidiaTool.from_path(path):
