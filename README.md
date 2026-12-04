@@ -1,3 +1,7 @@
+> **Triton for Pascal GPUs: an unofficial fork** of Triton v3.7.1 with two commits for NVIDIA Pascal GPUs (compute
+> capability 6.1). See [PASCAL.md](PASCAL.md) for the changes, the wheel and how to build it. Not affiliated with or
+> endorsed by the Triton project. Everything below is upstream's README.
+
 
 | **`Documentation`** | **`Nightly Wheels`** |
 |-------------------- | -------------------- |
