@@ -1,0 +1,18 @@
+Third-party notices for the triton-pascal wheel
+===============================================
+
+Triton itself is licensed under the MIT licence (see LICENSE). The following files shipped in the
+wheel are NOT covered by that licence:
+
+  triton/backends/nvidia/lib/libdevice.10.bc
+  triton/backends/nvidia/lib/cupti/libcupti.so*
+
+They are NVIDIA CUDA Toolkit redistributable components (listed in Attachment A of the NVIDIA CUDA
+Toolkit End User License Agreement), Copyright NVIDIA Corporation. They are distributed under, and
+their use is governed by, the NVIDIA CUDA Toolkit EULA:
+
+  https://docs.nvidia.com/cuda/eula/index.html
+
+The other NVIDIA CUDA Toolkit components that a stock Triton build bundles (ptxas, ptxas-blackwell,
+cuobjdump, nvdisasm, the CUDA and CUPTI headers and the other CUPTI libraries) are not included in
+this wheel; Triton uses those of the CUDA toolkit installed on the system.

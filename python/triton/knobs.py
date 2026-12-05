@@ -186,7 +186,8 @@ class NvidiaTool:
             if version is None:
                 return None
             return NvidiaTool(path, version.group(1))
-        except (subprocess.CalledProcessError, FileNotFoundError):
+        except (subprocess.SubprocessError, OSError, UnicodeDecodeError):
+            # Missing, not executable or broken: let the caller try the next candidate.
             return None
 
 
@@ -210,11 +211,15 @@ class env_nvidia_tool(env_base[str, NvidiaTool]):
         else:
             paths = [self.default_path]
         # When the package does not ship NVIDIA's tools (a build that leaves them out for licensing
-        # reasons), use the system CUDA toolkit's.
+        # reasons), use the system CUDA toolkit's: an explicit TRITON_<TOOL>_PATH first, then
+        # $CUDA_HOME/bin, $CUDA_PATH/bin, PATH and /usr/local/cuda/bin. A package that bundles the
+        # tools keeps the lookup above unchanged.
         if not os.path.exists(self.default_path):
             import shutil
-            system = [shutil.which(self.binary)]
-            system += [os.path.join(os.environ[v], "bin", self.binary) for v in ("CUDA_HOME", "CUDA_PATH") if os.environ.get(v)]
+            system: list[Optional[str]] = [
+                os.path.join(os.environ[v], "bin", self.binary) for v in ("CUDA_HOME", "CUDA_PATH") if os.environ.get(v)
+            ]
+            system.append(shutil.which(self.binary))
             system.append(os.path.join("/usr/local/cuda/bin", self.binary))
             paths += [p for p in system if p]
 

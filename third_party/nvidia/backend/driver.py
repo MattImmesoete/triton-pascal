@@ -13,22 +13,34 @@ from triton.backends.driver import GPUDriver
 dirname = os.path.dirname(os.path.realpath(__file__))
 
 
-def _cuda_include_dirs():
+@functools.lru_cache()
+def cuda_include_dirs():
     # The bundled CUDA headers when the package ships them; otherwise the system CUDA toolkit's
-    # (a build that leaves NVIDIA's headers out of the package for licensing reasons).
+    # (a build that leaves NVIDIA's headers out of the package for licensing reasons). Resolved on
+    # first use (building the launcher stub), not at import, so the environment at that point counts.
     bundled = os.path.join(dirname, "include")
     if os.path.exists(os.path.join(bundled, "cuda.h")):
         return [bundled]
     candidates = [os.environ.get("TRITON_CUDA_INCLUDE_DIR")]
     candidates += [os.path.join(os.environ[v], "include") for v in ("CUDA_HOME", "CUDA_PATH") if os.environ.get(v)]
     candidates += ["/usr/local/cuda/include", "/usr/include"]
+    candidates = [d for d in candidates if d]
     for d in candidates:
-        if d and os.path.exists(os.path.join(d, "cuda.h")):
+        if os.path.exists(os.path.join(d, "cuda.h")):
             return [d]
-    return [bundled]
+    searched = ", ".join([bundled] + candidates)
+    raise RuntimeError("cuda.h not found: this Triton package does not bundle the CUDA headers. Install a CUDA 12 "
+                       "toolkit and set CUDA_HOME to its root (or TRITON_CUDA_INCLUDE_DIR to the directory containing "
+                       f"cuda.h). Searched: {searched}")
 
 
-include_dirs = _cuda_include_dirs()
+def __getattr__(name):
+    # `include_dirs` used to be a module attribute computed at import; keep it importable, resolved lazily.
+    if name == "include_dirs":
+        return cuda_include_dirs()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 libdevice_dir = os.path.join(dirname, "lib")
 libraries = ['libcuda.so.1']
 PyCUtensorMap = None
@@ -84,7 +96,7 @@ class CudaUtils(object):
             src=Path(os.path.join(dirname, "driver.c")).read_text(),
             name="cuda_utils",
             library_dirs=library_dirs(),
-            include_dirs=include_dirs,
+            include_dirs=cuda_include_dirs(),
             libraries=libraries,
         )
         global PyCUtensorMap

@@ -340,19 +340,26 @@ struct LoadOpConversion : public ConvertOpToLLVMPattern<triton::LoadOp>,
       Value l2PolicyReg =
           createCachePolicy(op.getEvict(), rewriter, loc, computeCapability);
 
+      // L1 eviction priority needs sm_70; below that the hint is dropped
+      // (a cache hint, so results are unchanged).
+      const bool l1EvictSupport = computeCapability >= 70;
+
       // Define the instruction opcode
-      auto &ld = ptxBuilder.create("ld")
-                     ->o("volatile", op.getIsVolatile())
-                     .global()
-                     .o("ca", op.getCache() == triton::CacheModifier::CA)
-                     .o("cg", op.getCache() == triton::CacheModifier::CG)
-                     .o("L1::evict_first",
-                        op.getEvict() == triton::EvictionPolicy::EVICT_FIRST)
-                     .o("L1::evict_last",
-                        op.getEvict() == triton::EvictionPolicy::EVICT_LAST)
-                     .o("L2::cache_hint", l2PolicyReg != Value())
-                     .v(nWords)
-                     .b(width);
+      auto &ld =
+          ptxBuilder.create("ld")
+              ->o("volatile", op.getIsVolatile())
+              .global()
+              .o("ca", op.getCache() == triton::CacheModifier::CA)
+              .o("cg", op.getCache() == triton::CacheModifier::CG)
+              .o("L1::evict_first",
+                 l1EvictSupport &&
+                     op.getEvict() == triton::EvictionPolicy::EVICT_FIRST)
+              .o("L1::evict_last",
+                 l1EvictSupport &&
+                     op.getEvict() == triton::EvictionPolicy::EVICT_LAST)
+              .o("L2::cache_hint", l2PolicyReg != Value())
+              .v(nWords)
+              .b(width);
 
       PTXBuilder::Operand *evictOpr = nullptr;
       if (l2PolicyReg)
@@ -527,6 +534,10 @@ struct StoreOpConversion : public ConvertOpToLLVMPattern<triton::StoreOp>,
       Value l2PolicyReg =
           createCachePolicy(op.getEvict(), rewriter, loc, computeCapability);
 
+      // L1 eviction priority needs sm_70; below that the hint is dropped
+      // (a cache hint, so results are unchanged).
+      const bool l1EvictSupport = computeCapability >= 70;
+
       auto &ptxStoreInstr =
           ptxBuilder.create("st")
               ->global()
@@ -535,9 +546,11 @@ struct StoreOpConversion : public ConvertOpToLLVMPattern<triton::StoreOp>,
               .o("cs", op.getCache() == triton::CacheModifier::CS)
               .o("wt", op.getCache() == triton::CacheModifier::WT)
               .o("L1::evict_first",
-                 op.getEvict() == triton::EvictionPolicy::EVICT_FIRST)
+                 l1EvictSupport &&
+                     op.getEvict() == triton::EvictionPolicy::EVICT_FIRST)
               .o("L1::evict_last",
-                 op.getEvict() == triton::EvictionPolicy::EVICT_LAST)
+                 l1EvictSupport &&
+                     op.getEvict() == triton::EvictionPolicy::EVICT_LAST)
               .o("L2::cache_hint", l2PolicyReg != Value())
               .v(nWords)
               .b(width);
@@ -649,6 +662,10 @@ struct AtomicCASOpConversion
         tensorTy ? getTypeConverter()->convertType(tensorTy.getElementType())
                  : valueTy;
     auto valueElemNBits = valueElemTy.getIntOrFloatBitWidth();
+    // atom.cas.b16 requires sm_70; ptxas rejects it below that.
+    if (legacyMemOrdering && valueElemNBits == 16)
+      return op.emitError(
+          "16-bit atomic_cas requires compute capability 7.0 or newer");
     auto elemsPerThread = getTotalElemsPerThread(op.getVal().getType());
     auto freeVarMasks = getFreeVariableMasks(op.getPtr().getType());
     Value threadPred =
@@ -848,6 +865,15 @@ public:
       packed = 1;
     }
     assert((packed == 1 || vec == 1) && "packed or vec must be 1");
+
+    // Scalar atom.add.noftz.f16 requires sm_70; ptxas rejects it below that.
+    // The packed f16x2 form is available from sm_60.
+    if (legacyMemOrdering && atomicRmwAttr == RMWOp::FADD &&
+        valueElemTy.isF16() && packed == 1)
+      return op.emitError(
+          "scalar fp16 atomic_add requires compute capability 7.0 or newer "
+          "(Pascal supports packed fp16x2 atomic add only: use a tensor of "
+          "contiguous, 4-byte aligned fp16 elements)");
 
     if (vec * packed == 1 && numElems > 1)
       op->emitRemark() << "Warning: vectorization fails vec = " << vec
