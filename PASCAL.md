@@ -26,7 +26,9 @@ Triton project.
 4. **16-bit atomics that Pascal cannot execute are a compile error.** `tl.atomic_cas` on 16-bit elements and scalar
    fp16 `tl.atomic_add` need sm_70 (`atom.cas.b16`, `atom.add.noftz.f16`). On compute capability below 7.0 they
    now fail to compile with "... requires compute capability 7.0 or newer" instead of failing in `ptxas`. The packed
-   fp16x2 add (a tensor of contiguous, 4-byte-aligned fp16 elements) is kept: `ptxas` accepts it for sm_61.
+   fp16x2 add is kept: `ptxas` accepts it for sm_61. It needs at least two contiguous, 4-byte-aligned fp16 elements per
+   thread (for example 256 elements with 4 warps); with one element per thread the add is scalar and is the compile
+   error above. The error text is printed to stderr; the Python exception says `PassManager::run failed`.
 
 Changes 1, 3 and 4 are conditioned on compute capability below 7.0; the sm_70+ code paths are unchanged.
 Tests: `python/test/unit/cuda/test_pascal.py` (no GPU needed; the compile tests need a CUDA 12 `ptxas`).

@@ -102,7 +102,8 @@ def _i16_atomic_cas_kernel(ptr, cmp, val):
 
 @triton.jit
 def _fp16x2_atomic_add_kernel(ptr, val_ptr):
-    idx = tl.arange(0, 128)
+    # 256 elements over 4 warps: two contiguous fp16 per thread, so the add packs to f16x2
+    idx = tl.arange(0, 256)
     tl.atomic_add(ptr + idx, tl.load(val_ptr + idx))
 
 
